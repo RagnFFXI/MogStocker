@@ -13,7 +13,8 @@ local gem_data = require('gem_data')
 local delve_data = require('delve_data')
 local unm_data = require('unm_data')
 local orb_data = require('orb_data')
-local ui_ok, ui = pcall(require, 'mogstocker_ui')   -- the clickable window; optional
+local ui_ok, ui = pcall(require, 'mogstocker_ui')        -- the clickable window, plain (texts library); optional
+local nui_ok, nui_ui = pcall(require, 'mogstocker_nui')  -- the same window in the game's own style; needs libs/_mogstocker.dll
 
 local defaults = {
     enabled    = true,
@@ -28,8 +29,11 @@ local defaults = {
     click = true,       -- click the "???" NPCs listed as clickable (Limbus) when you pass them
     ui_x = 200,         -- position of the //ms ui window (drag its title bar)
     ui_y = 150,
-    ui_rows = 18,       -- its size: rows of text and characters per row (drag the corner grip)
+    ui_rows = 18,       -- the plain window's size: rows of text and characters per row (drag the corner grip)
     ui_cols = 66,
+    ui_w = 520,         -- the nui window's size in pixels (drag the corner)
+    ui_h = 460,
+    ui_backend = 'auto', -- 'auto': the nui window if it is built, else the plain one; 'texts': always the plain one
 }
 local settings = config.load(defaults)
 
@@ -1760,21 +1764,53 @@ windower.register_event('addon command', function(cmd, ...)
             end
         end
     elseif cmd == 'ui' then
-        if not ui_ok then
-            say('The window could not be loaded: ' .. tostring(ui))
+        local function backend()
+            if settings.ui_backend ~= 'texts' and nui_ok and type(nui_ui) == 'table' and nui_ui.available
+               and not nui_ui.dead() then
+                return nui_ui, 'nui'
+            end
+            if ui_ok and type(ui) == 'table' and ui.toggle then return ui, 'texts' end
+        end
+        local sub = norm(args[1])
+        local b, which = backend()
+        if sub == 'backend' then
+            if args[2] == 'auto' or args[2] == 'texts' then
+                settings.ui_backend = args[2]
+                settings:save()
+                say('Window style: ' .. args[2] .. '. Close and reopen the window (//ms ui) to switch.')
+            else
+                say('//ms ui backend auto | texts')
+            end
+        elseif sub == 'status' then
+            say(('window: %s (setting: %s)'):format(which or 'none', tostring(settings.ui_backend)))
+            if nui_ok and type(nui_ui) == 'table' then
+                if nui_ui.available then
+                    local st = nui_ui.status()
+                    say('  nui: ' .. tostring(st.describe or st.message))
+                else
+                    say('  nui not available (build libs/_mogstocker.dll, see plugin/README.md): ' .. tostring(nui_ui.reason))
+                end
+            else
+                say('  nui module failed to load: ' .. tostring(nui_ui))
+            end
+            if not ui_ok then say('  plain window failed to load: ' .. tostring(ui)) end
+        elseif not b then
+            say('No window could be loaded: ' .. tostring(ui))
         else
-            local sub = norm(args[1])
+            for _, other in ipairs({ui, nui_ui}) do                -- only one window at a time
+                if other ~= b and type(other) == 'table' and other.hide then pcall(other.hide) end
+            end
             local ok, err
             if sub == 'pos' and tonumber(args[2]) and tonumber(args[3]) then
                 settings.ui_x, settings.ui_y = tonumber(args[2]), tonumber(args[3])
                 settings:save()
-                ok, err = pcall(ui.refresh)
+                ok, err = pcall(b.refresh)
             elseif sub == 'off' or sub == 'close' then
-                ok, err = pcall(ui.hide)
+                ok, err = pcall(b.hide)
             elseif sub == 'on' or sub == 'open' then
-                ok, err = pcall(ui.show)
+                ok, err = pcall(b.show)
             else
-                ok, err = pcall(ui.toggle)
+                ok, err = pcall(b.toggle)
             end
             if not ok then say('Window error: ' .. tostring(err)) end
         end
@@ -1810,9 +1846,9 @@ windower.register_event('addon command', function(cmd, ...)
     end
 end)
 
--- The clickable window (//ms ui). It edits the same lists and settings the commands do.
-if ui_ok and ui.init then
-    local ok, err = pcall(ui.init, {
+-- The clickable windows (//ms ui): the plain one and the nui one share this api. They edit the same
+-- lists and settings the commands do.
+local ui_api = {
         res = res, norm = norm, say = say, settings = settings,
         toggle_get = toggle_on,
         toggle_set = function(k, v) toggles[k] = v; save_toggles() end,
@@ -1834,6 +1870,10 @@ if ui_ok and ui.init then
             for _, g in ipairs(list) do names[#names + 1] = g.name end
             return names
         end,
-    })
-    if not ok then say('Window setup failed: ' .. tostring(err)) end
+}
+for _, backend in ipairs({ui, nui_ui}) do
+    if type(backend) == 'table' and backend.init then
+        local ok, err = pcall(backend.init, ui_api)
+        if not ok then say('Window setup failed: ' .. tostring(err)) end
+    end
 end

@@ -1,0 +1,3 @@
+LIBRARY "_mogstocker.dll"
+EXPORTS
+    luaopen__mogstocker

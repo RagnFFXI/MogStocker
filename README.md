@@ -302,6 +302,22 @@ A clickable window with two tabs. Everything in it edits the same lists and swit
 - Clicks on the window do not reach the game.
 - The window is optional: if it fails to load, the automation still runs, and `//ms ui` says why.
 
+**Two looks, one window**
+
+```
+ plain window (default)                        game-style window (needs one build step)
+ ┌─ drawn with Windower's text objects          ┌─ drawn by the nui library with the game's own
+ │  monospace rows, text scroll bar             │  window frame, in the style you chose in the
+ │  works with nothing extra                    │  game, and the game's own font, with a smooth
+ └─ stutters a little less after the fixes      └─ scroll bar; drag and resize cost almost nothing
+```
+
+- Both show the same rows and do the same things; only the drawing differs.
+- `//ms ui` uses the game-style window if `libs\_mogstocker.dll` is built and loads, and the plain one otherwise.
+- **To build the DLL** see `plugin/README.md`: install MSYS2's 32-bit MinGW, run `plugin\build.bat`, reload the addon.
+- `//ms ui status` says which window is in use and why; `//ms ui backend texts` forces the plain one.
+- The game-style window is sized in pixels (`ui_w`, `ui_h`); the plain one in rows and characters.
+
 ---
 
 ## 7. Every command
@@ -332,6 +348,7 @@ A clickable window with two tabs. Everything in it edits the same lists and swit
 | `//ms orb list / known / seals / verify` | Show list and balances · all orbs · stored balances · name check |
 | `//ms click on\|off` | Turn the Limbus `???` clicking on or off (no argument: show what it clicks) |
 | `//ms ui` | Open or close the clickable window (`ui on`, `ui off`, `ui pos <x> <y>`) |
+| `//ms ui status` / `ui backend auto\|texts` | Which window is in use and why · choose the game-style or the plain window |
 | `//ms timer` | Moglophone and canteen timers: how many are ready, when the next returns |
 | `//ms timer set <moglophone\|canteen> <hours> …` | Correct a timer (one number per charge in use) |
 | `//ms timer clear <moglophone\|canteen>` | Mark it as ready |
@@ -355,7 +372,9 @@ Saved in `addons/mogstocker/data/settings.xml` (change a few with the commands a
 | `unm_cleanup_all` | false | Also cancel Unity NM objectives you set by hand for other zones |
 | `click` | true | Click the listed `???` NPCs (Limbus) when you pass them |
 | `ui_x`, `ui_y` | 200, 150 | Where the window sits on screen (drag it, or `//ms ui pos`) |
-| `ui_rows`, `ui_cols` | 18, 66 | The window's size: rows of text and characters per row (drag the corner grip) |
+| `ui_rows`, `ui_cols` | 18, 66 | The plain window's size: rows of text and characters per row (drag the corner grip) |
+| `ui_w`, `ui_h` | 520, 460 | The game-style window's size in pixels (drag the corner) |
+| `ui_backend` | auto | `auto` uses the game-style window when its DLL is built; `texts` always uses the plain one |
 
 ---
 
@@ -365,7 +384,11 @@ Saved in `addons/mogstocker/data/settings.xml` (change a few with the commands a
  addons/mogstocker/
  ├─ mogstocker.lua       the addon
  ├─ npc_data.lua         which NPCs, zones, and menu steps
- ├─ mogstocker_ui.lua    the clickable window
+ ├─ mogstocker_rows.lua  what the window shows (shared by both looks)
+ ├─ mogstocker_ui.lua    the plain window (Windower text objects)
+ ├─ mogstocker_nui.lua   the game-style window (nui)
+ ├─ plugin/              the native part: nui's source, the glue and the build scripts
+ ├─ libs/_mogstocker.dll the built DLL (you build this; see plugin/README.md)
  ├─ curio_catalog.lua    193 Curio items: category, slot, price
  ├─ gem_data.lua         phantom gem menu layout
  ├─ delve_data.lua       Delve rock/planchette recordings
@@ -454,4 +477,4 @@ The log holds the exact menu choices and packets, which get turned into replay s
 - **Timer estimates:** the NPC's real remaining time and stored count are not read yet (see 6.6).
 - Curio submenus beyond the first four (keys and similar) are not in the catalog.
 - The window is a first version: it is untested in game, and some rows (such as sorting or searching the Curio items) are still plain.
-- **A native look for the window:** the `nui` library can draw it with the game's own window frames and fonts. That needs a 32-bit DLL built from the library's source, so it is a separate step.
+- **The game-style window** is written but untested, and the DLL has not been built or run by anyone yet.

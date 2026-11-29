@@ -1,34 +1,38 @@
--- Mog Stocker's clickable window (Windower `texts` library).
+-- Mog Stocker's clickable window, drawn with Windower's `texts` library (the fallback backend; the
+-- nui backend in mogstocker_nui.lua is used instead when its DLL is built and loads).
 --
--- Two tabs: Automation (what to fetch automatically) and Curio shop (the catalog, with how many
--- stacks of each item to keep). Open it with //ms ui. Everything here only edits the same lists,
--- toggles and settings that the //ms commands edit; mogstocker.lua loads this file inside pcall,
--- so a problem in the window cannot stop the automation.
+-- What the window shows comes from mogstocker_rows.lua. This file only draws it and handles the mouse:
+-- moving (drag the title bar), scrolling (wheel or the bar on the right) and resizing (drag the
+-- corner grip). mogstocker.lua loads it inside pcall, so a problem here cannot stop the automation.
 --
 -- Layout: one text object per row, in a monospace font. A click is mapped to a character column, and
 -- each row lists which column ranges do what.
+--
+-- Smoothness: the mouse reports a move for nearly every pixel, so a move must cost almost nothing.
+--   * dragging the window only changes the position of the rows, never their text;
+--   * resizing changes the layout only when the size in characters or rows actually changes, and
+--     at most about 30 times a second;
+--   * the rows are built once and rebuilt only after a click or a change of page size;
+--   * a text object is only touched if what it shows (text, position or color) has changed.
 local texts = require('texts')
+local rows_mod = require('mogstocker_rows')
 
 local ui = {}
-local api
-local state = {open = false, tab = 'auto', scroll = 0, expanded = {}, cat = 1, page = 1, swallow_up = false,
-             drag = nil, cw = 7}
-local pool, view = {}, {}
+local api, R
+local C = rows_mod.C
+local model = {tab = 'auto', expanded = {}, cat = 1, page = 1}   -- what the player has opened or selected
+local state = {open = false, scroll = 0, swallow_up = false, drag = nil, cw = 7, cw_known = false,
+               body = nil, dirty = true, built_rows = nil, last_layout = 0}
+local pool, last = {}, {}     -- text objects, and what each one currently shows
+local view = {}               -- per displayed row: its clickable segments and length
+local bar_info
 
 local HEADER, ROW_H, PAD = 2, 18, 3
 local MIN_COLS, MAX_COLS, MIN_ROWS, MAX_ROWS = 44, 130, 6, 40
 
--- the window's size is the player's to change (drag the grip in the bottom corner): the rows of body
--- text it shows and the characters per row, both kept in settings
-local function body_rows() return math.max(MIN_ROWS, math.min(MAX_ROWS, api.settings.ui_rows or 18)) end
-local function cols() return math.max(MIN_COLS, math.min(MAX_COLS, api.settings.ui_cols or 66)) end
-local C = {
-    on   = {130, 255, 150},
-    off  = {175, 175, 175},
-    head = {255, 220, 120},
-    dim  = {130, 130, 150},
-    warn = {255, 150, 120},
-}
+local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+local function body_rows() return clamp(api.settings.ui_rows or 18, MIN_ROWS, MAX_ROWS) end
+local function cols() return clamp(api.settings.ui_cols or 66, MIN_COLS, MAX_COLS) end
 
 local function new_row()
     return texts.new('', {
@@ -40,157 +44,28 @@ local function new_row()
     })
 end
 
--- a row: parts = {{text, click_function_or_nil}, ...}
-local function line(parts, color)
-    local s, segs = '', {}
-    for _, p in ipairs(parts) do
-        local from = #s
-        s = s .. p[1]
-        if p[2] then segs[#segs + 1] = {from, #s, p[2]} end
+-- touch a text object only if something about it changed
+local function put(i, text, x, y, color)
+    local t = pool[i]
+    if not t then t = new_row(); pool[i] = t end
+    local l = last[i]
+    if not l then l = {}; last[i] = l end
+    if l.text ~= text then t:text(text); l.text = text end
+    if l.x ~= x or l.y ~= y then t:pos(x, y); l.x, l.y = x, y end
+    if l.r ~= color[1] or l.g ~= color[2] or l.b ~= color[3] then
+        t:color(color[1], color[2], color[3])
+        l.r, l.g, l.b = color[1], color[2], color[3]
     end
-    return {s = s, segs = segs, color = color}
+    if not l.shown then t:show(); l.shown = true end
 end
 
-local function check(on) return on and '[x] ' or '[ ] ' end
-
-local function member(list, name)
-    for i, n in ipairs(list) do
-        if api.norm(n) == api.norm(name) then return i end
-    end
-end
-
-local function toggle_member(list, name, save)
-    local i = member(list, name)
-    if i then table.remove(list, i) else list[#list + 1] = name end
-    save()
-end
-
-----------------------------------------------------------------------
--- rows for the Automation tab
-----------------------------------------------------------------------
-local function toggle_row(key, label)
-    local on = api.toggle_get(key)
-    local f = function() api.toggle_set(key, not on) end
-    return line({{check(on), f}, {label, f}}, on and C.on or C.off)
-end
-
--- a master toggle plus a collapsible list of choices (gems, orbs, Delve colors)
-local function list_rows(rows, key, title, names, list, save)
-    local on = api.toggle_get(key)
-    local flip = function() api.toggle_set(key, not on) end
-    local open = state.expanded[key]
-    local expand = function() state.expanded[key] = not open end
-    rows[#rows + 1] = line({{check(on), flip}, {title, flip},
-        {('  (%d chosen)  '):format(#list)}, {open and '[-] hide' or '[+] choose', expand}},
-        on and C.on or C.off)
-    if open then
-        for _, name in ipairs(names) do
-            local chosen = member(list, name) ~= nil
-            local f = function() toggle_member(list, name, save) end
-            rows[#rows + 1] = line({{'      '}, {check(chosen), f}, {name, f}}, chosen and C.on or C.off)
-        end
+local function hide_from(first)
+    for i = first, #pool do
+        local l = last[i]
+        if l and l.shown then pool[i]:hide(); l.shown = false end
+        view[i] = nil
     end
 end
-
-local function auto_rows()
-    local rows = {}
-    rows[#rows + 1] = line({{'KEY ITEMS: fetched automatically when you are near the NPC'}}, C.head)
-    rows[#rows + 1] = toggle_row('moglophone',  'Moglophone: Pilgrim Moogle, Rabao (every 21 h)')
-    rows[#rows + 1] = toggle_row('moglophone2', 'Moglophone II: keep 3 (3,000 segments each)')
-    rows[#rows + 1] = toggle_row('canteen',     'Mystical canteen: Incantrix, Reisenjima (3 stored)')
-    rows[#rows + 1] = toggle_row('sinister',    'Sinister Reign: Macabre simulacrum, Malobra')
-    rows[#rows + 1] = toggle_row('wildskeeper', 'Wildskeeper Reives: all six items, Dimmian')
-    rows[#rows + 1] = line({{'CHOOSE WHAT YOU WANT (click [+ choose] to open a list)'}}, C.head)
-    list_rows(rows, 'delve', 'Delve planchettes (Anomaly Expert)', api.delve_colors, api.delves, api.save_delves)
-    list_rows(rows, 'gems', 'Phantom gems (merit points)', api.gem_names(), api.gems, api.save_gems)
-    rows[#rows + 1] = line({{'SHAMI, PORT JEUNO'}}, C.head)
-    rows[#rows + 1] = toggle_row('deposit', 'Deposit seals and crests automatically')
-    local orb_names = {}
-    for _, o in ipairs(api.orb_list) do orb_names[#orb_names + 1] = o.name end
-    list_rows(rows, 'orbs', 'Buy orbs with the stored seals', orb_names, api.orbs, api.save_orbs)
-    rows[#rows + 1] = line({{'OTHER'}}, C.head)
-    rows[#rows + 1] = toggle_row('limbus', 'Limbus ??? : click once a week for the Apollyon / Temenos Code')
-    local mode = api.settings.unm_mode
-    local parts = {{'Unity NM objectives:  '}}
-    for _, m in ipairs({'junction', 'zone', 'off'}) do
-        parts[#parts + 1] = {(mode == m and '[*%s*]' or '[ %s ]'):format(m),
-                             function() api.settings.unm_mode = m; api.settings:save() end}
-        parts[#parts + 1] = {' '}
-    end
-    rows[#rows + 1] = line(parts, mode == 'off' and C.off or C.on)
-    local cleanup = api.settings.unm_cleanup
-    local cf = function() api.settings.unm_cleanup = not cleanup; api.settings:save() end
-    rows[#rows + 1] = line({{'      '}, {check(cleanup), cf}, {'cancel those objectives again after you zone', cf}},
-        cleanup and C.on or C.off)
-    return rows
-end
-
-----------------------------------------------------------------------
--- rows for the Curio shop tab
-----------------------------------------------------------------------
-local function set_stacks(name, n)
-    n = math.max(0, math.min(99, n))
-    if n == 0 then api.stock[name] = nil else api.stock[name] = {enabled = true, stacks = n} end
-    api.save_stock()
-end
-
-local function curio_rows()
-    local rows = {}
-    local on = api.toggle_get('curio')
-    local flip = function() api.toggle_set('curio', not on) end
-    rows[#rows + 1] = line({{check(on), flip}, {'Curio shop: keep the items below stocked', flip},
-        {on and '' or '   (off: nothing is bought)'}}, on and C.on or C.warn)
-
-    local parts = {{'Menu category:  '}}
-    for c = 1, 4 do
-        parts[#parts + 1] = {(state.cat == c and '[*%d*]' or '[ %d ]'):format(c),
-                             function() state.cat = c; state.page = 1 end}
-        parts[#parts + 1] = {' '}
-    end
-    rows[#rows + 1] = line(parts, C.head)
-
-    local items = {}
-    for id, e in pairs(api.curio_catalog) do
-        if e.option == state.cat then
-            local it = api.res.items[id]
-            if it then items[#items + 1] = {name = it.en, price = e.price} end
-        end
-    end
-    table.sort(items, function(a, b) return a.name < b.name end)
-
-    local per = math.max(4, body_rows() - 3)
-    local pages = math.max(1, math.ceil(#items / per))
-    state.page = math.max(1, math.min(pages, state.page))
-    rows[#rows + 1] = line({{'[< prev]', function() state.page = state.page - 1 end},
-        {('   page %d of %d, %d items   '):format(state.page, pages, #items)},
-        {'[next >]', function() state.page = state.page + 1 end}}, C.head)
-
-    for i = (state.page - 1) * per + 1, math.min(#items, state.page * per) do
-        local it = items[i]
-        local st = api.stock[it.name]
-        local n = st and st.stacks or 0
-        local enabled = st ~= nil and st.enabled ~= false
-        local function flip_item()
-            if st then st.enabled = not enabled; api.save_stock() else set_stacks(it.name, 1) end
-        end
-        local label = it.name
-        if #label > 30 then label = label:sub(1, 30) end
-        rows[#rows + 1] = line({
-            {check(enabled), flip_item},
-            {('%-31s'):format(label), flip_item},
-            {'[-]', function() set_stacks(it.name, n - 1) end},
-            {('%3d '):format(n)},
-            {'[+]', function() set_stacks(it.name, n + 1) end},
-            {('  stacks   %6d gil'):format(it.price)},
-        }, enabled and C.on or (n > 0 and C.off or C.dim))
-    end
-    return rows
-end
-
-----------------------------------------------------------------------
--- drawing and clicks
-----------------------------------------------------------------------
-local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
 
 -- the scroll bar occupies the last character of each body row: ^ at the top, v at the bottom, a
 -- thumb (#) on a track (:) between them
@@ -211,65 +86,98 @@ local function scrollbar_glyphs(total, visible, scroll)
     return g, {track = track, thumb = thumb, start = start, max_scroll = max_scroll}
 end
 
-local bar_info
+----------------------------------------------------------------------
+-- building and laying out
+----------------------------------------------------------------------
+-- the body rows: rebuilt after a click (dirty) or when the page size changed (Curio tab)
+local function build()
+    local nbody = body_rows()
+    if state.dirty or state.body == nil or (model.tab == 'curio' and state.built_rows ~= nbody) then
+        state.body = (model.tab == 'curio') and R.curio(math.max(4, nbody - 3)) or R.auto()
+        state.built_rows, state.dirty = nbody, false
+    end
+end
 
-local function render()
-    if not state.open then return end
-    local nbody, ncols = body_rows(), cols()
-    local body = (state.tab == 'curio') and curio_rows() or auto_rows()
-    local max_scroll = math.max(0, #body - nbody)
-    state.scroll = clamp(state.scroll, 0, max_scroll)
-
+local function header_rows()
     local rows = {}
-    rows[1] = line({
+    rows[1] = rows_mod.line({
         {'MOG STOCKER   '},
-        {state.tab == 'auto' and '[*Automation*]' or '[ Automation ]', function() state.tab = 'auto'; state.scroll = 0 end},
+        {model.tab == 'auto' and '[*Automation*]' or '[ Automation ]',
+            function() model.tab = 'auto'; state.scroll = 0; state.dirty = true end},
         {' '},
-        {state.tab == 'curio' and '[*Curio shop*]' or '[ Curio shop ]', function() state.tab = 'curio'; state.scroll = 0 end},
+        {model.tab == 'curio' and '[*Curio shop*]' or '[ Curio shop ]',
+            function() model.tab = 'curio'; state.scroll = 0; state.dirty = true end},
         {'   '},
         {'[Close]', function() ui.hide() end},
     }, C.head)
+    return rows
+end
+
+local function layout()
+    if not state.open then return end
+    local nbody, ncols = body_rows(), cols()
+    local body = state.body
+    local max_scroll = math.max(0, #body - nbody)
+    state.scroll = clamp(state.scroll, 0, max_scroll)
+
+    local rows = header_rows()
     local hint = 'Click a row to switch it. Drag the title bar to move.'
     if max_scroll > 0 then
         hint = ('Rows %d-%d of %d. Wheel or bar scrolls. '):format(
             state.scroll + 1, math.min(#body, state.scroll + nbody), #body) .. 'Drag the title bar to move.'
     end
-    rows[2] = line({{hint}}, C.dim)
+    rows[2] = rows_mod.line({{hint}}, C.dim)
     for i = 1, nbody do
-        rows[HEADER + i] = body[state.scroll + i] or line({{''}}, C.dim)
+        rows[HEADER + i] = body[state.scroll + i] or rows_mod.line({{''}}, C.dim)
     end
-    rows[HEADER + nbody + 1] = line({{'Drag the corner to resize:  '}, {'[<=>]', function() end}}, C.dim)
+    rows[HEADER + nbody + 1] = rows_mod.line({{'Drag the corner to resize:  '}}, C.dim)
 
     local glyphs
     glyphs, bar_info = scrollbar_glyphs(#body, nbody, state.scroll)
 
     local x, y = api.settings.ui_x, api.settings.ui_y
     for i, r in ipairs(rows) do
-        pool[i] = pool[i] or new_row()
-        local t = pool[i]
         local text = r.s
         if #text > ncols - 1 then text = text:sub(1, ncols - 1) end
         local bar = (i > HEADER and i <= HEADER + nbody) and glyphs[i - HEADER] or ' '
         local s = text .. string.rep(' ', ncols - 1 - #text) .. bar
         if i == #rows then
-            -- the resize grip sits in the right-hand corner of the last row
-            local grip = ' [<=>] '
+            local grip = ' [<=>] '                        -- the resize grip, in the last row's right corner
             s = s:sub(1, ncols - #grip) .. grip
         end
-        t:text(s)
-        t:pos(x, y + (i - 1) * ROW_H)
-        local col = r.color or C.on
-        t:color(col[1], col[2], col[3])
-        t:show()
+        put(i, s, x, y + (i - 1) * ROW_H, r.color or C.on)
         view[i] = {segs = r.segs, len = #s}
     end
-    for i = #rows + 1, #pool do pool[i]:hide(); view[i] = nil end
+    hide_from(#rows + 1)
 
-    -- the real character width, for turning clicks into columns
-    local w = pool[1]:extents()
-    if w and w > 2 * PAD then state.cw = (w - 2 * PAD) / view[1].len end
+    if not state.cw_known and last[1] and last[1].shown then
+        local w = pool[1]:extents()                       -- the real character width, for click columns
+        if w and w > 2 * PAD then state.cw = (w - 2 * PAD) / view[1].len; state.cw_known = true end
+    end
+    state.last_layout = os.clock()
 end
 
+local function render()
+    if not state.open then return end
+    build()
+    layout()
+end
+
+-- dragging the window changes positions only: no text is rebuilt or re-sent
+local function reposition()
+    local x, y = api.settings.ui_x, api.settings.ui_y
+    for i = 1, #view do
+        local l = last[i]
+        if l and l.shown then
+            local ny = y + (i - 1) * ROW_H
+            if l.x ~= x or l.y ~= ny then pool[i]:pos(x, ny); l.x, l.y = x, ny end
+        end
+    end
+end
+
+----------------------------------------------------------------------
+-- mouse
+----------------------------------------------------------------------
 local function row_at(mx, my)
     for i = 1, #view do
         local t = pool[i]
@@ -282,9 +190,9 @@ local function col_at(mx) return math.floor((mx - api.settings.ui_x - PAD) / sta
 local function click_row(i, mx, my)
     local col = col_at(mx)
     local nbody = body_rows()
-    local last = HEADER + nbody + 1
+    local last_row = HEADER + nbody + 1
 
-    if i == last and col >= cols() - 7 then                    -- the resize grip
+    if i == last_row and col >= cols() - 7 then                -- the resize grip
         state.drag = {kind = 'resize'}
         return
     end
@@ -310,6 +218,7 @@ local function click_row(i, mx, my)
         if col >= seg[1] and col < seg[2] then
             local ok, err = pcall(seg[3])
             if not ok then api.say('UI error: ' .. tostring(err)) end
+            state.dirty = true                                  -- the click may have changed what is shown
             return
         end
     end
@@ -324,17 +233,25 @@ windower.register_event('mouse', function(kind, mx, my, delta, blocked)
         local d = state.drag
         if not d then return end
         if d.kind == 'window' then
-            api.settings.ui_x = math.max(0, mx - d.ox)
-            api.settings.ui_y = math.max(0, my - d.oy)
+            local nx, ny = math.max(0, mx - d.ox), math.max(0, my - d.oy)
+            if nx ~= api.settings.ui_x or ny ~= api.settings.ui_y then
+                api.settings.ui_x, api.settings.ui_y = nx, ny
+                reposition()
+            end
         elseif d.kind == 'resize' then
-            api.settings.ui_cols = clamp(math.floor((mx - api.settings.ui_x - PAD) / state.cw) + 1, MIN_COLS, MAX_COLS)
-            api.settings.ui_rows = clamp(math.floor((my - api.settings.ui_y) / ROW_H) - HEADER, MIN_ROWS, MAX_ROWS)
+            local nc = clamp(math.floor((mx - api.settings.ui_x - PAD) / state.cw) + 1, MIN_COLS, MAX_COLS)
+            local nr = clamp(math.floor((my - api.settings.ui_y) / ROW_H) - HEADER, MIN_ROWS, MAX_ROWS)
+            -- only when the size in characters or rows changed, and not more than ~30 times a second
+            if (nc ~= api.settings.ui_cols or nr ~= api.settings.ui_rows) and os.clock() - state.last_layout > 0.03 then
+                api.settings.ui_cols, api.settings.ui_rows = nc, nr
+                render()
+            end
         elseif d.kind == 'thumb' and bar_info then
             local top = api.settings.ui_y + (HEADER + 1) * ROW_H     -- first track row
             local frac = (my - top) / (bar_info.track * ROW_H)
-            state.scroll = math.floor(clamp(frac, 0, 1) * bar_info.max_scroll + 0.5)
+            local ns = math.floor(clamp(frac, 0, 1) * bar_info.max_scroll + 0.5)
+            if ns ~= state.scroll then state.scroll = ns; layout() end
         end
-        render()
         return true
     elseif blocked then
         return
@@ -348,7 +265,9 @@ windower.register_event('mouse', function(kind, mx, my, delta, blocked)
         end
     elseif kind == 2 then                                       -- left button up
         if state.drag then
+            local was = state.drag.kind
             state.drag = nil
+            if was == 'resize' then render() end                -- settle on the final size
             api.settings:save()                                 -- remember the new position and size
         end
         if state.swallow_up then
@@ -358,7 +277,7 @@ windower.register_event('mouse', function(kind, mx, my, delta, blocked)
     elseif kind == 7 then                                       -- wheel
         if row_at(mx, my) then
             state.scroll = state.scroll - (delta > 0 and 3 or -3)
-            render()
+            layout()
             return true
         end
     end
@@ -367,17 +286,19 @@ end)
 ----------------------------------------------------------------------
 -- public
 ----------------------------------------------------------------------
-function ui.init(a) api = a end
+function ui.init(a)
+    api = a
+    R = rows_mod.new(a, model)
+end
 
 function ui.show()
-    state.open = true
+    state.open, state.dirty = true, true
     render()
 end
 
 function ui.hide()
-    state.open = false
-    state.drag = nil
-    for _, t in ipairs(pool) do t:hide() end
+    state.open, state.drag = false, nil
+    hide_from(1)
 end
 
 function ui.toggle()
@@ -385,12 +306,12 @@ function ui.toggle()
 end
 
 function ui.refresh()
-    if state.open then render() end
+    if state.open then state.dirty = true; render() end
 end
 
 function ui.destroy()
     for _, t in ipairs(pool) do t:destroy() end
-    pool = {}
+    pool, last, view = {}, {}, {}
 end
 
 windower.register_event('unload', function() ui.destroy() end)
