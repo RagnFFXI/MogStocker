@@ -1,5 +1,7 @@
 # Mog Stocker — auto-restocker for FFXI (Windower)
 
+By RagnAsura.
+
 Walk up to an NPC and the addon quietly does the shopping for you: Curio Moogle supplies, Odyssey and Omen key items, Wildskeeper entry items, phantom gems, Delve planchettes, and Unity NM objectives.
 
 ```
@@ -208,6 +210,7 @@ Both come back **21 hours** after you collect them, and you can hold only one of
 ```
 
 - **Incantrix's menu may report the count.** Her menu data held 7 with all three canteens ready and 3 at an earlier visit, which looks like a bit mask of the canteens ready. `//ms timer` shows the last reading as *unconfirmed*; it is not used to decide anything yet.
+- **Collections are only noticed from a settled key item list.** For 20 seconds after the addon loads, you log in or you zone, no collection is inferred, because the list can still be filling in then. After a request it waits up to 8 seconds for the key item to appear before deciding it did not arrive.
 - **Otherwise an estimate:** it does not read the time or the count from the NPC. If a request comes back empty it assumes you are still on cooldown, waits an hour and tells you. `//ms timer set` corrects it if you know the real time left.
 - **For me to improve this:** each visit to these two NPCs appends the NPC's menu data and your held count to `visits.log`. Sharing that file (at a few different states: nothing taken, one taken, three taken) would show whether the NPC reports its stored count or time left directly.
 
@@ -302,6 +305,22 @@ A clickable window with two tabs. Everything in it edits the same lists and swit
 - Clicks on the window do not reach the game.
 - The window is optional: if it fails to load, the automation still runs, and `//ms ui` says why.
 
+**Every window row has a command**
+
+The window and the commands change the same switches and lists, and the window redraws after any command, so you can use either.
+
+| In the window | Same thing from chat |
+|---|---|
+| Top row: automation on / off | `//ms on`, `//ms off` |
+| `[Resume]` (shown when paused) | `//ms resume` |
+| A key item row (Moglophone, canteen, Sinister Reign, Wildskeeper, Shami deposit, Limbus, Curio shop) | `//ms toggle <name> on\|off`, with `//ms toggle` listing the names |
+| Delve colors | `//ms delve add <color>`, `//ms delve remove <color>` |
+| Phantom gems | `//ms gem add <name>`, `//ms gem remove <name>` |
+| Shami orbs | `//ms orb add <name>`, `//ms orb remove <name>` |
+| Unity NM `junction` / `zone` / `off`, and the cleanup tick | `//ms unm mode <mode>`, `//ms unm cleanup on\|all\|off` |
+| Curio shop: item rows with `[-]` `[+]` | `//ms add <item> <stacks>`, `//ms remove <item>` |
+| The Curio shop's own switch (off by default) | `//ms toggle curio on` |
+
 **Two looks, one window**
 
 ```
@@ -346,7 +365,8 @@ A clickable window with two tabs. Everything in it edits the same lists and swit
 | `//ms unm cleanup on\|all\|off` | After you zone: cancel what it set · any Unity NM objective outside the zone · nothing |
 | `//ms orb add / remove <name>` | Shami orb list |
 | `//ms orb list / known / seals / verify` | Show list and balances · all orbs · stored balances · name check |
-| `//ms click on\|off` | Turn the Limbus `???` clicking on or off (no argument: show what it clicks) |
+| `//ms click on\|off` | Turn the Limbus `???` clicking on or off (the window's Limbus row; no argument: show what it clicks) |
+| `//ms toggle` / `toggle <name> on\|off` | List every on/off switch the window has, or set one by name |
 | `//ms ui` | Open or close the clickable window (`ui on`, `ui off`, `ui pos <x> <y>`) |
 | `//ms ui status` / `ui backend auto\|texts` | Which window is in use and why · choose the game-style or the plain window |
 | `//ms timer` | Moglophone and canteen timers: how many are ready, when the next returns |
@@ -370,7 +390,6 @@ Saved in `addons/mogstocker/data/settings.xml` (change a few with the commands a
 | `unm_range` | 30 | Yalms from an Ethereal Junction |
 | `unm_cleanup` | true | Cancel objectives the addon set when you leave |
 | `unm_cleanup_all` | false | Also cancel Unity NM objectives you set by hand for other zones |
-| `click` | true | Click the listed `???` NPCs (Limbus) when you pass them |
 | `ui_x`, `ui_y` | 200, 150 | Where the window sits on screen (drag it, or `//ms ui pos`) |
 | `ui_rows`, `ui_cols` | 18, 66 | The plain window's size: rows of text and characters per row (drag the corner grip) |
 | `ui_w`, `ui_h` | 520, 460 | The game-style window's size in pixels (drag the corner) |

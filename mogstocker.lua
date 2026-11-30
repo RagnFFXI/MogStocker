@@ -1,6 +1,6 @@
 _addon.name     = 'mogstocker'
-_addon.author   = 'Ryan'
-_addon.version  = '0.1.0'
+_addon.author   = 'RagnAsura'
+_addon.version  = '0.2.0'
 _addon.commands = {'mogstocker', 'ms', 'restock', 'rs'}
 
 require('luau')
@@ -26,7 +26,6 @@ local defaults = {
     unm_range  = 30,    -- yalms from an Ethereal Junction that counts as near
     unm_cleanup = true, -- cancel objectives this addon set once you leave that NM's zone
     unm_cleanup_all = false, -- also cancel Unity NM objectives you set by hand for other zones
-    click = true,       -- click the "???" NPCs listed as clickable (Limbus) when you pass them
     ui_x = 200,         -- position of the //ms ui window (drag its title bar)
     ui_y = 150,
     ui_rows = 18,       -- the plain window's size: rows of text and characters per row (drag the corner grip)
@@ -646,22 +645,39 @@ end
 -- happened (this addon or by hand), and start that charge's timer.
 local timer_seen = {}
 local timer_reported = {}   -- [char:key] = what the NPC's menu last said was ready
+-- The held counts are not trusted right after the addon loads, a login or a zone change: the key item
+-- list can still be filling in, and a list that goes from empty to full must not look like a collection.
+local timer_quiet_until = os.time() + 20
+
+-- start the timer for one more charge of a timed key item
+local function record_take(d)
+    local rec = timer_rec(d.key, true)
+    rec.taken[#rec.taken + 1] = os.time()
+    rec.backoff = 0
+    while #rec.taken > (d.t.charges or 1) do table.remove(rec.taken, 1) end
+    save_timers()
+    say(('Noted: %s collected. That charge is back in %d hours.'):format(d.ki, d.t.hours or 21))
+end
+
+-- true if a collection was already noted in the last minute or so (the job and the watcher can both see it)
+local function recent_take(d)
+    local rec = timer_rec(d.key)
+    local last = rec and rec.taken[#rec.taken]
+    return last ~= nil and os.time() - last < 90
+end
+
+-- Notice a collection whenever the held count of a timed key item goes up, however it happened
+-- (this addon or by hand), and start that charge's timer.
 local function observe_timer_kis()
     local c, info = char_name(), windower.ffxi.get_info()
     if not c or not info or not info.logged_in then return end
+    local quiet = os.time() < timer_quiet_until
     for _, d in ipairs(timer_defs()) do
         local count = ki_count(d.ki)
         local seen_key = c .. ':' .. d.key
-        if count ~= nil then
+        if count ~= nil and not quiet then
             local prev = timer_seen[seen_key]
-            if prev ~= nil and count > prev then
-                local rec = timer_rec(d.key, true)
-                rec.taken[#rec.taken + 1] = os.time()
-                rec.backoff = 0
-                while #rec.taken > (d.t.charges or 1) do table.remove(rec.taken, 1) end
-                save_timers()
-                say(('Noted: %s collected. That charge is back in %d hours.'):format(d.ki, d.t.hours or 21))
-            end
+            if prev ~= nil and count > prev and not recent_take(d) then record_take(d) end
             timer_seen[seen_key] = count
         end
     end
@@ -698,7 +714,11 @@ local function timer_reminders()
 end
 
 windower.register_event('login', function()
-    login_time, timer_notified, timer_seen = os.time(), {}, {}
+    login_time, timer_notified, timer_seen, timer_quiet_until = os.time(), {}, {}, os.time() + 20
+end)
+
+windower.register_event('zone change', function()
+    timer_seen, timer_quiet_until = {}, os.time() + 20   -- retake the baseline once the new zone has settled
 end)
 
 ----------------------------------------------------------------------
@@ -830,11 +850,24 @@ local function run_steps()
         local now = ki_count(job.name)
         if now and now > before and now < job.want then last_try[key] = 0 end
     end
-    -- a timed key item that did not arrive is probably still on cooldown; wait an hour
+    -- A timed key item: the NPC answers a moment before the key item list updates, so wait for it (up to
+    -- ~8 s) instead of judging after a fixed pause. Arrived: start its timer. Not arrived: it is probably
+    -- still on cooldown, so wait an hour.
     if job.timer and before and steps and #steps > 0 then
-        coroutine.sleep(3)
-        local now = ki_count(job.name)
-        if now and now <= before then
+        local got = false
+        for _ = 1, 16 do
+            coroutine.sleep(0.5)
+            local now = ki_count(job.name)
+            if now and now > before then got = true; break end
+        end
+        if got then
+            for _, d in ipairs(timer_defs()) do
+                if d.key == job.timer.key then
+                    if not recent_take(d) then record_take(d) end
+                    timer_seen[(char_name() or '') .. ':' .. d.key] = ki_count(job.name)
+                end
+            end
+        else
             local rec = timer_rec(job.timer.key, true)
             rec.backoff = os.time() + 3600
             save_timers()
@@ -1035,7 +1068,7 @@ local function limbus_rec(zone, create)
 end
 
 local function click_tick()
-    if busy or recording or paused or not settings.enabled or not settings.click then return end
+    if busy or recording or paused or not settings.enabled then return end
     local info, player = windower.ffxi.get_info(), windower.ffxi.get_player()
     if not info.logged_in or not player or player.status ~= 0 or info.mog_house then return end
     local zone, now = zone_name(), os.time()
@@ -1169,14 +1202,14 @@ windower.register_event('incoming chunk', function(id, data, modified, injected)
             local want_menu = busy.job and busy.job.menu_id
             if want_menu and p['Menu ID'] ~= want_menu then
                 -- not the recorded menu (e.g. the "???" examine dialog before the Pilgrim Moogle
-                -- spawns): close it and poke again, at most twice
+                -- spawns): close it and poke again, at most three times
                 local b = busy
                 b.tries = (b.tries or 0) + 1
-                if b.tries <= 2 then
+                if b.tries <= 3 then
                     coroutine.schedule(function()
                         if busy ~= b then return end
                         send_choice(0)
-                        coroutine.sleep(1.5)
+                        coroutine.sleep(2.5)
                         if busy ~= b then return end
                         b.menu = nil
                         send_poke(b.npc)
@@ -1370,6 +1403,12 @@ end
 ----------------------------------------------------------------------
 -- commands
 ----------------------------------------------------------------------
+local function refresh_ui()
+    for _, b in ipairs({ui, nui_ui}) do
+        if type(b) == 'table' and b.refresh then pcall(b.refresh) end
+    end
+end
+
 windower.register_event('addon command', function(cmd, ...)
     local args = {...}
     cmd = norm(cmd ~= nil and cmd or 'status')
@@ -1420,6 +1459,9 @@ windower.register_event('addon command', function(cmd, ...)
                 stock[name] = {enabled = true, stacks = math.floor(n)}
                 save_stock()
                 say(('Keeping %d stack(s) of %s.'):format(math.floor(n), name))
+                if not toggle_on('curio') then
+                    say('The Curio shop is switched off, so nothing is bought yet: //ms toggle curio on (or the Curio tab of //ms ui).')
+                end
             end
         elseif sub == 'remove' and args[2] then
             local want = norm((table.concat(args, ' ', 2):gsub('"', '')))
@@ -1742,14 +1784,31 @@ windower.register_event('addon command', function(cmd, ...)
         else
             say('//ms orb add|remove <name> | list | known | seals | verify')
         end
+    elseif cmd == 'toggle' or cmd == 'toggles' then
+        -- every on/off switch the window has, by name
+        local names, known = {}, {}
+        local function note(n) if n and not known[n] then known[n] = true; names[#names + 1] = n end end
+        for _, e in ipairs(npcs) do
+            note(e.toggle)
+            for _, j in ipairs(e.jobs) do note(j.toggle) end
+        end
+        local which, state = norm(args[1]), norm(args[2])
+        if known[which] and (state == 'on' or state == 'off') then
+            toggles[which] = (state == 'on')
+            save_toggles()
+            say(('%s: %s'):format(which, state))
+        else
+            for _, n in ipairs(names) do say(('  %-12s %s'):format(n, toggle_on(n) and 'on' or 'off')) end
+            say('//ms toggle <name> on|off')
+        end
     elseif cmd == 'click' then
         local sub = norm(args[1])
         if sub == 'on' or sub == 'off' then
-            settings.click = (sub == 'on')
-            settings:save()
+            toggles.limbus = (sub == 'on')        -- the same switch as the window's Limbus row
+            save_toggles()
             say('Clicking the listed "???" NPCs: ' .. sub)
         else
-            say(('Clicking "???" NPCs: %s. //ms click on | off'):format(settings.click and 'on' or 'off'))
+            say(('Clicking "???" NPCs: %s. //ms click on | off'):format(toggle_on('limbus') and 'on' or 'off'))
             for _, e in ipairs(npcs) do
                 if e.click then
                     local z = e.zones[1]
@@ -1842,8 +1901,9 @@ windower.register_event('addon command', function(cmd, ...)
         say(('enabled=%s paused=%s recording=%s range=%.1f zone=%s'):format(
             tostring(settings.enabled), tostring(paused), tostring(recording), settings.range, tostring(zone_name())))
     else
-        say('//ms on|off|resume|now|status|why|check|ki <name>|record [off]|stock add|remove|list|gem add|remove|list|known|verify|delve add|remove|list|verify|orb add|remove|list|known|seals|verify|click on|off|ui|timer|unm here|find|check')
+        say('//ms on|off|resume|now|status|why|check|ki <name>|record [off]|stock add|remove|list|gem add|remove|list|known|verify|delve add|remove|list|verify|orb add|remove|list|known|seals|verify|click on|off|toggle|ui|timer|unm here|find|check')
     end
+    refresh_ui()
 end)
 
 -- The clickable windows (//ms ui): the plain one and the nui one share this api. They edit the same
@@ -1851,6 +1911,8 @@ end)
 local ui_api = {
         res = res, norm = norm, say = say, settings = settings,
         toggle_get = toggle_on,
+        is_paused = function() return paused end,
+        resume = function() paused = false end,
         toggle_set = function(k, v) toggles[k] = v; save_toggles() end,
         stock = stock, save_stock = save_stock,
         curio_catalog = (function()

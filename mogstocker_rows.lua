@@ -76,6 +76,14 @@ function M.new(api, st)
 
     function R.auto()
         local rows = {}
+        local enabled = api.settings.enabled
+        local ef = function() api.settings.enabled = not enabled; api.settings:save() end
+        rows[#rows + 1] = line({{check(enabled), ef}, {'Mog Stocker automation (//ms on, //ms off)', ef},
+            {enabled and '' or '   (off: nothing is fetched)'}}, enabled and C.on or C.warn)
+        if api.is_paused() then
+            rows[#rows + 1] = line({{'[Resume]', function() api.resume() end},
+                {'  paused (a Curio order needed room in your bag)'}}, C.warn)
+        end
         rows[#rows + 1] = line({{'KEY ITEMS: fetched automatically when you are near the NPC'}}, C.head)
         rows[#rows + 1] = toggle_row('moglophone',  'Moglophone: Pilgrim Moogle, Rabao (every 21 h)')
         rows[#rows + 1] = toggle_row('moglophone2', 'Moglophone II: keep 3 (3,000 segments each)')
