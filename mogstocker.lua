@@ -1,6 +1,6 @@
 _addon.name     = 'mogstocker'
 _addon.author   = 'RagnAsura'
-_addon.version  = '0.2.0'
+_addon.version  = '0.2.1'
 _addon.commands = {'mogstocker', 'ms', 'restock', 'rs'}
 
 require('luau')
@@ -1409,9 +1409,11 @@ local function refresh_ui()
     end
 end
 
-windower.register_event('addon command', function(cmd, ...)
-    local args = {...}
-    cmd = norm(cmd ~= nil and cmd or 'status')
+-- The commands, in groups: one function may only refer to 60 outer variables, and a single
+-- handler for every command went over that. Each group returns true if it handled the command.
+local command_groups = {}
+
+command_groups[#command_groups + 1] = function(cmd, args)
     if cmd == 'on' or cmd == 'off' then
         settings.enabled = (cmd == 'on'); settings:save()
         say('Auto-restock ' .. cmd)
@@ -1490,7 +1492,14 @@ windower.register_event('addon command', function(cmd, ...)
             end
         end
         if found == 0 then say('No held key item matches "' .. want .. '"') end
-    elseif cmd == 'gem' then
+    else
+        return false
+    end
+    return true
+end
+
+command_groups[#command_groups + 1] = function(cmd, args)
+    if cmd == 'gem' then
         local sub = norm(args[1])
         local text = norm((table.concat(args, ' ', 2):gsub('"', '')))
         if sub == 'add' and text ~= '' then
@@ -1585,7 +1594,14 @@ windower.register_event('addon command', function(cmd, ...)
         else
             say('//ms delve add|remove <color> | list | verify')
         end
-    elseif cmd == 'unm' then
+    else
+        return false
+    end
+    return true
+end
+
+command_groups[#command_groups + 1] = function(cmd, args)
+    if cmd == 'unm' then
         local sub = norm(args[1])
         local text = norm((table.concat(args, ' ', 2):gsub('"', '')))
         if sub == 'here' then
@@ -1663,7 +1679,14 @@ windower.register_event('addon command', function(cmd, ...)
         else
             say('//ms unm here | find <text> | learn|set|unset <name> | mode off|junction|zone | cleanup on|all|off | status | check')
         end
-    elseif cmd == 'timer' then
+    else
+        return false
+    end
+    return true
+end
+
+command_groups[#command_groups + 1] = function(cmd, args)
+    if cmd == 'timer' then
         local sub = norm(args[1])
         local function find_def(key)
             for _, d in ipairs(timer_defs()) do
@@ -1784,7 +1807,14 @@ windower.register_event('addon command', function(cmd, ...)
         else
             say('//ms orb add|remove <name> | list | known | seals | verify')
         end
-    elseif cmd == 'toggle' or cmd == 'toggles' then
+    else
+        return false
+    end
+    return true
+end
+
+command_groups[#command_groups + 1] = function(cmd, args)
+    if cmd == 'toggle' or cmd == 'toggles' then
         -- every on/off switch the window has, by name
         local names, known = {}, {}
         local function note(n) if n and not known[n] then known[n] = true; names[#names + 1] = n end end
@@ -1873,7 +1903,14 @@ windower.register_event('addon command', function(cmd, ...)
             end
             if not ok then say('Window error: ' .. tostring(err)) end
         end
-    elseif cmd == 'why' then
+    else
+        return false
+    end
+    return true
+end
+
+command_groups[#command_groups + 1] = function(cmd, args)
+    if cmd == 'why' then
         local player = windower.ffxi.get_player()
         local zone = zone_name()
         say(('zone=%s status=%s busy=%s paused=%s recording=%s enabled=%s'):format(
@@ -1901,7 +1938,20 @@ windower.register_event('addon command', function(cmd, ...)
         say(('enabled=%s paused=%s recording=%s range=%.1f zone=%s'):format(
             tostring(settings.enabled), tostring(paused), tostring(recording), settings.range, tostring(zone_name())))
     else
-        say('//ms on|off|resume|now|status|why|check|ki <name>|record [off]|stock add|remove|list|gem add|remove|list|known|verify|delve add|remove|list|verify|orb add|remove|list|known|seals|verify|click on|off|toggle|ui|timer|unm here|find|check')
+        return false
+    end
+    return true
+end
+
+windower.register_event('addon command', function(cmd, ...)
+    local args = {...}
+    cmd = norm(cmd ~= nil and cmd or 'status')
+    local handled = false
+    for _, group in ipairs(command_groups) do
+        if group(cmd, args) then handled = true; break end
+    end
+    if not handled then
+            say('//ms on|off|resume|now|status|why|check|ki <name>|record [off]|stock add|remove|list|gem add|remove|list|known|verify|delve add|remove|list|verify|orb add|remove|list|known|seals|verify|click on|off|toggle|ui|timer|unm here|find|check')
     end
     refresh_ui()
 end)
