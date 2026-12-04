@@ -1,0 +1,30 @@
+<?xml version="1.1" ?>
+<settings>
+    <global>
+        <bags>
+            <1>0</1>
+        </bags>
+        <click>true</click>
+        <enabled>true</enabled>
+        <range>5.5</range>
+        <retry>900</retry>
+        <step_delay>0.7</step_delay>
+        <ui_backend>auto</ui_backend>
+        <ui_cols>66</ui_cols>
+        <ui_h>460</ui_h>
+        <ui_rows>18</ui_rows>
+        <ui_w>520</ui_w>
+        <ui_x>200</ui_x>
+        <ui_y>150</ui_y>
+        <unm_cleanup>true</unm_cleanup>
+        <unm_cleanup_all>false</unm_cleanup_all>
+        <unm_mode>junction</unm_mode>
+        <unm_range>30</unm_range>
+    </global>
+    <ragnvaldr>
+        <ui_cols>98</ui_cols>
+        <ui_rows>34</ui_rows>
+        <ui_x>1148</ui_x>
+        <ui_y>447</ui_y>
+    </ragnvaldr>
+</settings>

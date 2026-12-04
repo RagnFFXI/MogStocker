@@ -39,7 +39,7 @@ Walk up to an NPC and the addon quietly does the shopping for you: Curio Moogle 
       `//lua unload restock` so only one copy is loaded.
 - [ ] In game: `//lua load mogstocker` (add `lua load mogstocker` to `init.txt` to load it automatically).
 - [ ] `//ms check` → should say *All names resolve.*
-- [ ] `//ms gem verify` → should say *Slot numbers match the recordings.*
+- [ ] `//ms gem verify` → should say *Slots match the recordings.*
 - [ ] `//ms delve verify` → should say *Matches the recorded trades.*
 - [ ] `//ms ui` opens the window: switch on what you want fetched (see 6.9). Or use the commands: `//ms add ...`, `//ms gem add ...`, `//ms delve add ...`
 
@@ -135,14 +135,15 @@ Automatic, nothing to configure. At the Pilgrim Moogle it buys **Moglophone** if
  //ms gem add stellar       add by any part of the name
  //ms gem list              shows held / missing, in priority order
  //ms gem remove stellar
- //ms gem known             every gem with its menu slot
- //ms gem verify            safety check
+ //ms gem known             all 24 gems: menu slot and merit cost
+ //ms gem verify            safety check on the gem table
 ```
 
 - Gems are bought in the order of your list, one per visit, at any of the three gem NPCs.
-- **Safety check:** gem buying stays **off** unless the computed menu slots reproduce the two recorded purchases (Avatar = slot 14, Feared One = slot 18).
-- Gems at slots 15–17 (and 30+) are skipped for now, because the menu's page size isn't confirmed yet.
-- The NPC menu shows your merit points; costs are 10 to 30 each. The addon doesn't check merits yet, so an unaffordable gem fails harmlessly and retries later.
+- **The 24 gems** the three NPCs sell come from a table in `gem_data.lua`: each gem's menu slot, key item and merit cost (10, 15 or 20). The menu is **not** in key item id order (Stellar Fulcrum comes before Celestial Nexus), so slots are taken from the table as given. Wyrm God and Orb of Radiance gems are not sold here.
+- **Merit check:** when the NPC's menu opens, the addon reads your merit points from it and will not try a gem you cannot afford. It says so (*Not enough merit points for X (have N, need M)*) and moves on.
+- **Safety check:** gem buying stays **off** unless the two recorded purchases (Avatar = slot 14, Feared One = slot 18) sit at those slots in the table. `//ms gem verify` also checks the table itself.
+- Gems at slots 15, 16 and 17 are skipped for now, because where the menu's page break falls (somewhere from slot 15 to 18) is not confirmed yet. Every other gem works.
 
 ### 6.4 Delve planchettes
 
@@ -477,7 +478,7 @@ The log holds the exact menu choices and packets, which get turned into replay s
 | Nothing happens | `//ms why` | Recording left on, paused, wrong NPC name, or too far away |
 | "NOT FOUND" for an NPC | Read the nearby names it lists | The NPC has a different name (like `???`) |
 | Worked once, won't repeat | `//ms now` | The 15-minute wait timer |
-| Gem not bought | `//ms gem verify`, `//ms gem list` | Safety check, a page-boundary slot, or not enough merits |
+| Gem not bought | `//ms gem verify`, `//ms gem list` | Safety check, a page-boundary slot (15-17), or not enough merits (it says so) |
 | Nothing with Delve | `//ms delve verify`, `//ms delve list` | No rock in inventory, or you already hold that planchette |
 | Objectives not set | `//ms unm status` | Not near a junction (in junction mode), mode is off, or 30 slots full |
 | Says ready but nothing is received | `//ms timer` | The estimate is off; `//ms timer set <name> <hours>` |
@@ -491,8 +492,8 @@ The log holds the exact menu choices and packets, which get turned into replay s
 - **Malobra** (Sinister Reign) is recorded but untested.
 - **Shami** is recorded but untested; only four of the 15 orb choices were recorded. **Geas Fete** is not started.
 - **Limbus `???` NPCs:** the NPC's reply to a click is not recorded; the addon only checks that the code item arrived.
-- **Merits, segments and bayld** are not read yet; a shortage means a harmless failed attempt.
-- **Gem page size** is unconfirmed; slots 15–17 and 30+ are skipped.
+- **Segments and bayld** are not read yet; a shortage means a harmless failed attempt. (Merit points for gems and the stored seals at Shami are read.)
+- **Gem page size** is unconfirmed; gems at slots 15–17 are skipped.
 - **Timer estimates:** the NPC's real remaining time and stored count are not read yet (see 6.6).
 - Curio submenus beyond the first four (keys and similar) are not in the catalog.
 - The window is a first version: it is untested in game, and some rows (such as sorting or searching the Curio items) are still plain.

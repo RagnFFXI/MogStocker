@@ -1,6 +1,6 @@
 _addon.name     = 'mogstocker'
 _addon.author   = 'RagnAsura'
-_addon.version  = '0.2.1'
+_addon.version  = '0.2.2'
 _addon.commands = {'mogstocker', 'ms', 'restock', 'rs'}
 
 require('luau')
@@ -386,28 +386,30 @@ end
 
 local function job_label(job) return job.name or job.item or job.kind end
 
--- Menu slot for every phantom gem key item. The recordings show the NPC menu follows key item id
--- order: slot = rank by id among all key items named "... phantom gem", counting from 0
--- (avatar phantom gem id 2619 is slot 14, Feared One id 2987 is slot 18, with exactly three
--- gems between them). That is checked against the recorded anchors before anything is bought.
+-- Menu slot, key item and merit cost of every phantom gem the three NPCs sell, from gem_data.lua. The
+-- menu order is not the key item id order (slots 1 and 2 are swapped), so the table is used as given.
+-- Keyed by the key item's name in the game's resources.
 local gem_slot_cache, gem_ok
 local function gem_slots()
     if not gem_slot_cache then
-        local list = {}
-        for id, k in pairs(res.key_items) do
-            if norm(k.en):find('phantom gem', 1, true) then list[#list + 1] = {id = id, name = k.en} end
-        end
-        table.sort(list, function(a, b) return a.id < b.id end)
         gem_slot_cache = {}
-        for i, g in ipairs(list) do gem_slot_cache[g.name] = {slot = i - 1, id = g.id} end
+        for slot, g in pairs(gem_data.gems) do
+            local k = res.key_items[g.ki]
+            if k then gem_slot_cache[k.en] = {slot = slot, id = g.ki, cost = g.cost, option = g.oi} end
+        end
     end
     return gem_slot_cache
 end
 
-local function gem_slot_of(name)
+local function gem_info(name)
     for n, g in pairs(gem_slots()) do
-        if norm(n) == norm(name) then return g.slot end
+        if norm(n) == norm(name) then return g end
     end
+end
+
+local function gem_slot_of(name)
+    local g = gem_info(name)
+    return g and g.slot
 end
 
 -- true only if every recorded anchor lands on its recorded slot
@@ -433,7 +435,8 @@ local function gem_jobs()
         return jobs
     end
     for _, name in ipairs(gems) do
-        local slot = gem_slot_of(name)
+        local info = gem_info(name)
+        local slot = info and info.slot
         if slot then
             -- the page size is only known to lie in a range, so a gem whose page depends on
             -- where in that range it falls is skipped rather than guessed
@@ -448,8 +451,8 @@ local function gem_jobs()
             else
                 local steps = {}
                 if page > 0 then steps[#steps + 1] = {option = page * 256 + 3, auto = true, wait = 1.0} end
-                steps[#steps + 1] = {option = slot * 256 + 2}
-                jobs[#jobs + 1] = {kind = 'ki', name = name, steps = steps}
+                steps[#steps + 1] = {option = info.option}
+                jobs[#jobs + 1] = {kind = 'ki', name = name, steps = steps, gem_cost = info.cost}
             end
         end
     end
@@ -514,6 +517,20 @@ local function delve_jobs()
         if m and m.rock and m.ki_id then
             jobs[#jobs + 1] = {kind = 'trade', item = m.rock.name, gives = m.ki_name,
                                steps = {{option = 'param2'}}}
+        end
+    end
+    return jobs
+end
+
+-- the orbs the player chose, as jobs (defined here, before expand_jobs, which calls it)
+local function orb_jobs()
+    local jobs = {}
+    for _, name in ipairs(orbs) do
+        for _, o in ipairs(orb_data.orbs) do
+            if norm(o.name) == norm(name) then
+                jobs[#jobs + 1] = {kind = 'orb', name = o.name, orb = o, menu_id = orb_data.menu_id,
+                                   steps = {{option = o.option}}}
+            end
         end
     end
     return jobs
@@ -767,18 +784,6 @@ local function send_trade_multi(npc, stacks)
     packets.inject(packets.new('outgoing', 0x036, fields))
 end
 
-local function orb_jobs()
-    local jobs = {}
-    for _, name in ipairs(orbs) do
-        for _, o in ipairs(orb_data.orbs) do
-            if norm(o.name) == norm(name) then
-                jobs[#jobs + 1] = {kind = 'orb', name = o.name, orb = o, menu_id = orb_data.menu_id,
-                                   steps = {{option = o.option}}}
-            end
-        end
-    end
-    return jobs
-end
 
 local function job_needed(entry, job)
     if job.kind == 'ki' then
@@ -1221,6 +1226,18 @@ windower.register_event('incoming chunk', function(id, data, modified, injected)
                 end
                 return true
             end
+            if busy.job and busy.job.gem_cost then
+                -- the gem NPCs' menu shows the merit points (parameter 3): do not try a gem we cannot pay for
+                local b, merits = busy, busy.menu.params[3]
+                if merits < busy.job.gem_cost then
+                    say(('Not enough merit points for %s (have %d, need %d).'):format(
+                        busy.job.name, merits, busy.job.gem_cost))
+                    coroutine.schedule(function()
+                        if busy == b then send_choice(0); finish(b) end
+                    end, 0.3)
+                    return true
+                end
+            end
             if busy.job and busy.job.kind == 'orb' then
                 -- Shami's menu carries the stored balances: read them, and do not try what we cannot pay
                 local b, o = busy, busy.job.orb
@@ -1531,18 +1548,24 @@ command_groups[#command_groups + 1] = function(cmd, args)
             end
         elseif sub == 'known' then
             local list = {}
-            for name, g in pairs(gem_slots()) do list[#list + 1] = {name = name, slot = g.slot, id = g.id} end
+            for name, g in pairs(gem_slots()) do list[#list + 1] = {name = name, slot = g.slot, id = g.id, cost = g.cost} end
             table.sort(list, function(a, b) return a.slot < b.slot end)
-            say(#list .. ' phantom gem key items, in menu order (slot: name):')
-            for _, g in ipairs(list) do say(('%d: %s (%d)'):format(g.slot, g.name, g.id)) end
+            say(#list .. ' phantom gems the NPCs sell, in menu order (slot: name, merit cost):')
+            for _, g in ipairs(list) do say(('%d: %s, %d merits'):format(g.slot, g.name, g.cost)) end
         elseif sub == 'verify' then
             for name, want in pairs(gem_data.anchors) do
                 local got = gem_slot_of(name)
-                say(('%s: derived slot %s, recorded slot %d -> %s'):format(
+                say(('%s: table slot %s, recorded slot %d -> %s'):format(
                     name, tostring(got), want, got == want and 'OK' or 'MISMATCH'))
             end
-            say(gem_slots_ok() and 'Slot numbers match the recordings.'
-                or 'Slot numbers do NOT match the recordings; gem buying stays off.')
+            local bad = 0
+            for slot, g in pairs(gem_data.gems) do
+                if g.oi ~= slot * 256 + 2 then bad = bad + 1; say(('Slot %d: option %d is not slot*256+2'):format(slot, g.oi)) end
+                if not res.key_items[g.ki] then bad = bad + 1; say(('Slot %d: key item id %d is not in resources'):format(slot, g.ki)) end
+            end
+            if bad > 0 then say(bad .. ' problem(s) in gem_data.lua.') end
+            say(gem_slots_ok() and 'Slots match the recordings.'
+                or 'Slots do NOT match the recordings; gem buying stays off.')
         else
             say('//ms gem add|remove <name> | list | known | verify')
         end
@@ -1974,6 +1997,10 @@ local ui_api = {
         gems = gems, save_gems = save_gems,
         delves = delves, save_delves = save_delves, delve_colors = delve_data.colors,
         orbs = orbs, save_orbs = save_orbs, orb_list = orb_data.orbs,
+        gem_label = function(name)
+            local g = gem_info(name)
+            return g and ('%s   (%d merits)'):format(name, g.cost) or name
+        end,
         gem_names = function()
             local list = {}
             for name, g in pairs(gem_slots()) do list[#list + 1] = {name = name, slot = g.slot} end

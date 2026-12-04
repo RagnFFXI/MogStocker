@@ -1,6 +1,7 @@
 return {
     ["moglophone"] = true,
-    ["canteen"] = true,
     ["moglophone2"] = true,
+    ["canteen"] = true,
+    ["gems"] = true,
     ["deposit"] = true,
 }

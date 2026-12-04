@@ -57,7 +57,7 @@ function M.new(api, st)
     end
 
     -- a master toggle plus a collapsible list of choices (gems, orbs, Delve colors)
-    local function list_rows(rows, key, title, names, list, save)
+    local function list_rows(rows, key, title, names, list, save, label_of)
         local on = api.toggle_get(key)
         local flip = function() api.toggle_set(key, not on) end
         local open = st.expanded[key]
@@ -69,7 +69,8 @@ function M.new(api, st)
             for _, name in ipairs(names) do
                 local chosen = member(list, name) ~= nil
                 local f = function() toggle_member(list, name, save) end
-                rows[#rows + 1] = line({{'      '}, {check(chosen), f}, {name, f}}, chosen and C.on or C.off)
+                rows[#rows + 1] = line({{'      '}, {check(chosen), f}, {label_of and label_of(name) or name, f}},
+                chosen and C.on or C.off)
             end
         end
     end
@@ -92,7 +93,7 @@ function M.new(api, st)
         rows[#rows + 1] = toggle_row('wildskeeper', 'Wildskeeper Reives: all six items, Dimmian')
         rows[#rows + 1] = line({{'CHOOSE WHAT YOU WANT (click [+ choose] to open a list)'}}, C.head)
         list_rows(rows, 'delve', 'Delve planchettes (Anomaly Expert)', api.delve_colors, api.delves, api.save_delves)
-        list_rows(rows, 'gems', 'Phantom gems (merit points)', api.gem_names(), api.gems, api.save_gems)
+        list_rows(rows, 'gems', 'Phantom gems (merit points)', api.gem_names(), api.gems, api.save_gems, api.gem_label)
         rows[#rows + 1] = line({{'SHAMI, PORT JEUNO'}}, C.head)
         rows[#rows + 1] = toggle_row('deposit', 'Deposit seals and crests automatically')
         local orb_names = {}

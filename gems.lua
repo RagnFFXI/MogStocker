@@ -1,3 +1,3 @@
 return {
-    "Celestial Nexus phantom gem",
+    "Maiden phantom gem",
 }
